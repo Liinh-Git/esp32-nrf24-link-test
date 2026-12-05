@@ -33,6 +33,7 @@ void setup() {
       delay(3000);
     }
   }
+  Serial.println("[TX] Configuring link");
   radio.setAddressWidth(5);
   radio.setChannel(76);
   radio.setPALevel(RF24_PA_MIN);
@@ -45,8 +46,10 @@ void setup() {
     Serial.println("[RF24] Data rate: FAIL");
     while (true) delay(1000);
   }
+  Serial.println("[TX] Configured; entering TX mode");
   session = esp_random();
   radio.stopListening(address);
+  Serial.println("[TX] Ready");
 }
 
 void loop() {
@@ -54,7 +57,24 @@ void loop() {
   Packet packet{};
   packet.session = session;
   packet.sequence = ++sent;
-  bool ok = radio.write(&packet, sizeof(packet));
+  if (sent == 1) Serial.println("[TX] Sending first packet");
+  radio.clearStatusFlags();
+  bool queued = radio.startWrite(&packet, sizeof(packet), false);
+  uint32_t started = millis();
+  uint8_t flags = 0;
+  while (queued && millis() - started < 100) {
+    flags = radio.update();
+    if (flags & (RF24_TX_DS | RF24_TX_DF)) break;
+    delay(1);
+  }
+  bool ok = queued && (flags & (RF24_TX_DS | RF24_TX_DF)) == RF24_TX_DS;
+  if (!ok) {
+    radio.flush_tx();
+    if (!queued || !(flags & (RF24_TX_DS | RF24_TX_DF)) || flags == 0xff) {
+      Serial.printf("[RF24] TX status unavailable: queued=%u status=0x%02X; check CE, SPI and 3V3\n",
+                    queued, flags);
+    }
+  }
   if (ok) ++acked;
   Serial.printf("[TX] seq=%lu ack=%s\n", (unsigned long)sent, ok ? "OK" : "FAIL");
   Serial.printf("[STATS] sent=%lu acked=%lu failed=%lu success=%.2f%%\n",
